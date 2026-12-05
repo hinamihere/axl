@@ -5,6 +5,7 @@ with Ada.Text_IO;
 with Axl.Atoms;
 with Axl.Auth;
 with Axl.Connection;
+with Axl.Errors;
 with Axl.Events;
 with Axl.Ext.Randr;
 with Axl.Keyboard;
@@ -297,8 +298,9 @@ procedure Test_Main is
                   E : constant Event := Decode (C, M);
                begin
                   if E.Kind = X_Error then
-                     Found := E.Error.Code = 3
-                       and then C.Request_Opcode (E.Error.Sequence) = 8;
+                     Found := E.Error.Code = Axl.Errors.Bad_Window
+                       and then Axl.Errors.Describe (C, E.Error)
+                                  = "BadWindow in MapWindow(0x7fffff00)";
                   end if;
                end;
             end loop;
