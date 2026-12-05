@@ -1,9 +1,0 @@
-[LIBRARY PATH]
-/home/hinami/line/lemma/axl/lib/libaxl.a
-[OBJECT FILES]
-/home/hinami/line/lemma/axl/axl-types.o
-20261205162817
-/home/hinami/line/lemma/axl/axl-wire.o
-20261205162907
-/home/hinami/line/lemma/axl/axl.o
-20261205162817
