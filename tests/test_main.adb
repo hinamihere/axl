@@ -3,12 +3,15 @@ with Ada.Environment_Variables;
 with Ada.Text_IO;
 with Axl.Auth;
 with Axl.Connection;
+with Axl.Events;
+with Axl.Requests;
 with Axl.Types;
 with Axl.Wire;
 
 procedure Test_Main is
 
    use type Axl.Wire.Byte_Array;
+   use type Axl.Wire.U8;
    use type Axl.Wire.U16;
    use type Axl.Wire.U32;
    use type Axl.Wire.I16;
@@ -16,6 +19,11 @@ procedure Test_Main is
    use type Axl.Types.XID;
    use type Axl.Types.Card16;
    use type Axl.Connection.Sequence_Number;
+   use type Axl.Types.Atom;
+   use type Axl.Types.Rect16;
+   use type Axl.Types.Card32;
+   use type Axl.Types.Event_Mask;
+   use type Axl.Requests.Property_Format;
 
    package W renames Axl.Wire;
 
@@ -124,19 +132,136 @@ procedure Test_Main is
    end Test_Xauthority;
 
    procedure Test_Live (Display : String) is
+      use Axl.Types;
+      use Axl.Events;
+      package R renames Axl.Requests;
+
       C : Axl.Connection.Connection;
+
+      function Wait_For (K : Event_Kind; Win : Window_Id) return Boolean is
+         M : Axl.Connection.Message;
+      begin
+         for I in 1 .. 50 loop
+            C.Wait_Event (M);
+            declare
+               E : constant Event := Decode (C, M);
+            begin
+               if E.Kind = K and then E.Window = Win then
+                  return True;
+               end if;
+            end;
+         end loop;
+         return False;
+      end Wait_For;
+
    begin
       C.Open (Display);
       declare
-         S : constant Axl.Connection.Screen_Info := C.Default_Screen;
-         A : constant Axl.Types.XID := C.New_Id;
-         B : constant Axl.Types.XID := C.New_Id;
+         S    : constant Axl.Connection.Screen_Info := C.Default_Screen;
+         A    : constant XID := C.New_Id;
+         B    : constant XID := C.New_Id;
+         Win  : constant Window_Id := Window_Id (C.New_Id);
       begin
-         Check ("live root", S.Root /= Axl.Types.No_Window);
+         Check ("live root", S.Root /= No_Window);
          Check ("live size", S.Width_Px > 0 and then S.Height_Px > 0);
          Check ("live ids distinct", A /= B);
          C.Sync;
          Check ("live sync", C.Last_Sequence = 1);
+
+         declare
+            K1 : constant R.Atom_Cookie := R.Intern_Atom (C, "WM_PROTOCOLS");
+            K2 : constant R.Atom_Cookie := R.Intern_Atom (C, "WM_PROTOCOLS");
+            K3 : constant R.Atom_Cookie :=
+              R.Intern_Atom (C, "AXL_SURELY_NOT_EXISTING", Only_If_Exists => True);
+            A1 : constant R.Atom_Results.Result := R.Reply (C, K1);
+            A2 : constant R.Atom_Results.Result := R.Reply (C, K2);
+            A3 : constant R.Atom_Results.Result := R.Reply (C, K3);
+         begin
+            Check ("intern atom", A1.Ok and then A1.Value /= No_Atom);
+            Check ("intern atom stable", A2.Ok and then A1.Value = A2.Value);
+            Check ("intern only if exists", A3.Ok and then A3.Value = No_Atom);
+         end;
+
+         R.Create_Window
+           (C, Win, S.Root, (10, 20, 300, 200), Border => 1,
+            Attrs => R.Window_Attributes.Set
+              (R.Window_Attributes.Set
+                 (R.Window_Attributes.Empty, R.Back_Pixel, S.White_Pixel),
+               R.Event_Mask, Card32 (Structure_Notify_Mask or Exposure_Mask)));
+         R.Map_Window (C, Win);
+         Check ("map notify", Wait_For (Map_Notify, Win));
+         Check ("expose", Wait_For (Expose, Win));
+
+         declare
+            G : constant R.Geometry_Results.Result := R.Reply (C, R.Get_Geometry (C, XID (Win)));
+         begin
+            Check ("geometry", G.Ok and then G.Value.Area = (10, 20, 300, 200)
+              and then G.Value.Border_Width = 1 and then G.Value.Root = S.Root);
+         end;
+
+         R.Configure_Window
+           (C, Win, R.Config_Values.Set (R.Config_Values.Empty, R.Width, 400));
+         Check ("configure notify", Wait_For (Configure_Notify, Win));
+         declare
+            G : constant R.Geometry_Results.Result := R.Reply (C, R.Get_Geometry (C, XID (Win)));
+         begin
+            Check ("configured width", G.Ok and then G.Value.Area.Width = 400);
+         end;
+
+         R.Change_Property_String (C, Win, Atom_WM_Name, Atom_String, "axl test");
+         declare
+            P : constant R.Property_Results.Result :=
+              R.Reply (C, R.Get_Property (C, Win, Atom_WM_Name));
+         begin
+            Check ("property roundtrip", P.Ok and then P.Value.Format = 8
+              and then P.Value.Typ = Atom_String
+              and then W.To_String (R.Value_Bytes (P.Value)) = "axl test");
+         end;
+
+         R.Change_Property (C, Win, Atom_WM_Class, Atom_Cardinal, 32, [1, 0, 0, 0, 2, 0, 0, 0]);
+         declare
+            P : constant R.Property_Results.Result :=
+              R.Reply (C, R.Get_Property (C, Win, Atom_WM_Class));
+         begin
+            Check ("property 32", P.Ok and then P.Value.Format = 32
+              and then R.Value_32 (P.Value, 2) = 2);
+         end;
+
+         declare
+            T : constant R.Tree_Results.Result := R.Reply (C, R.Query_Tree (C, S.Root));
+         begin
+            Check ("query tree", T.Ok and then T.Value.Children.Contains (Win));
+         end;
+
+         declare
+            G : constant R.Geometry_Results.Result :=
+              R.Reply (C, R.Get_Geometry (C, 16#7FFF_FF00#));
+         begin
+            Check ("error in reply", not G.Ok and then G.Error.Code = 9
+              and then G.Error.Major = 14);
+         end;
+
+         R.Map_Window (C, 16#7FFF_FF00#);
+         C.Sync;
+         declare
+            M     : Axl.Connection.Message;
+            Found : Boolean := False;
+         begin
+            while C.Poll_Event (M) loop
+               declare
+                  E : constant Event := Decode (C, M);
+               begin
+                  if E.Kind = X_Error then
+                     Found := E.Error.Code = 3
+                       and then C.Request_Opcode (E.Error.Sequence) = 8;
+                  end if;
+               end;
+            end loop;
+            Check ("unsolicited error queued", Found);
+         end;
+
+         R.Destroy_Window (C, Win);
+         Check ("destroy notify", Wait_For (Destroy_Notify, Win));
       end;
       C.Close;
    end Test_Live;
