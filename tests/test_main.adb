@@ -1,9 +1,11 @@
 with Ada.Command_Line;
 with Ada.Environment_Variables;
 with Ada.Text_IO;
+with Axl.Atoms;
 with Axl.Auth;
 with Axl.Connection;
 with Axl.Events;
+with Axl.Ext.Randr;
 with Axl.Keyboard;
 with Axl.Keysyms;
 with Axl.Requests;
@@ -26,6 +28,10 @@ procedure Test_Main is
    use type Axl.Types.Card32;
    use type Axl.Types.Event_Mask;
    use type Axl.Types.Keysym;
+   use type Axl.Types.Int16;
+   use type Axl.Types.Int32;
+   use type Axl.Requests.Map_State;
+   use type Axl.Requests.Grab_Status;
    use type Axl.Requests.Property_Format;
 
    package W renames Axl.Wire;
@@ -145,12 +151,35 @@ procedure Test_Main is
         Value ("0") = 16#30# and then Value ("zstroke") /= No_Symbol);
    end Test_Keysyms;
 
+   type Test_Atom is (WM_Protocols, WM_Delete_Window, Net_WM_Name);
+
+   function Test_Atom_Name (A : Test_Atom) return String is
+     (case A is
+         when WM_Protocols     => "WM_PROTOCOLS",
+         when WM_Delete_Window => "WM_DELETE_WINDOW",
+         when Net_WM_Name      => "_NET_WM_NAME");
+
+   package Test_Atoms is new Axl.Atoms (Test_Atom, Test_Atom_Name);
+
    procedure Test_Live (Display : String) is
       use Axl.Types;
       use Axl.Events;
       package R renames Axl.Requests;
 
       C : Axl.Connection.Connection;
+
+      function No_Errors return Boolean is
+         M  : Axl.Connection.Message;
+         OK : Boolean := True;
+      begin
+         C.Sync;
+         while C.Poll_Event (M) loop
+            if Decode (C, M).Kind = X_Error then
+               OK := False;
+            end if;
+         end loop;
+         return OK;
+      end No_Errors;
 
       function Wait_For (K : Event_Kind; Win : Window_Id) return Boolean is
          M : Axl.Connection.Message;
@@ -286,6 +315,111 @@ procedure Test_Main is
                  and then Axl.Keyboard.Keysym_Of (K, Codes.First_Element) = Axl.Keysyms.XK_Return);
             end;
             Check ("num lock modifier", Axl.Keyboard.Num_Lock_Mask (K) /= 0);
+         end;
+
+         declare
+            T : Test_Atoms.Atom_Table;
+            Before : constant Axl.Connection.Sequence_Number := C.Last_Sequence;
+         begin
+            Test_Atoms.Intern (C, T);
+            Check ("atom batch", C.Last_Sequence = Before + 3
+              and then (for all A of T => A /= No_Atom));
+            Check ("atom name", R.Reply (C, R.Get_Atom_Name (C, T (Net_WM_Name))) = "_NET_WM_NAME");
+
+            R.Set_Selection_Owner (C, Win, T (WM_Protocols));
+            declare
+               O : constant R.Window_Results.Result :=
+                 R.Reply (C, R.Get_Selection_Owner (C, T (WM_Protocols)));
+            begin
+               Check ("selection owner", O.Ok and then O.Value = Win);
+            end;
+         end;
+
+         declare
+            A : constant R.Window_Attributes_Results.Result :=
+              R.Reply (C, R.Get_Window_Attributes (C, Win));
+         begin
+            Check ("window attributes", A.Ok and then A.Value.Map = R.Viewable
+              and then not A.Value.Override_Redirect
+              and then A.Value.Your_Event_Mask = (Structure_Notify_Mask or Exposure_Mask));
+         end;
+
+         R.Warp_Pointer (C, Win, 5, 7);
+         declare
+            P : constant R.Pointer_Results.Result := R.Reply (C, R.Query_Pointer (C, Win));
+         begin
+            Check ("warp and query pointer", P.Ok and then P.Value.Win_X = 5
+              and then P.Value.Win_Y = 7 and then P.Value.Root = S.Root);
+         end;
+
+         declare
+            G : constant R.Grab_Results.Result :=
+              R.Reply (C, R.Grab_Pointer (C, Win, Button_Press_Mask));
+         begin
+            Check ("grab pointer", G.Ok and then G.Value = R.Success);
+            R.Ungrab_Pointer (C);
+         end;
+
+         declare
+            Font : constant Font_Id := Font_Id (C.New_Id);
+            GC   : constant GContext_Id := GContext_Id (C.New_Id);
+            Pix  : constant Pixmap_Id := Pixmap_Id (C.New_Id);
+            Cur  : constant Cursor_Id := Cursor_Id (C.New_Id);
+         begin
+            R.Open_Font (C, Font, "fixed");
+            declare
+               F : constant R.Font_Results.Result := R.Reply (C, R.Query_Font (C, Font));
+               E : constant R.Extents_Results.Result :=
+                 R.Reply (C, R.Query_Text_Extents (C, Font, "hello"));
+            begin
+               Check ("query font", F.Ok and then F.Value.Ascent > 0
+                 and then F.Value.Max_Char_Width > 0);
+               Check ("text extents", E.Ok
+                 and then E.Value.Overall_Width = 5 * Int32 (F.Value.Max_Char_Width));
+            end;
+
+            R.Create_GC (C, GC, XID (Win), R.GC_Values.Set
+              (R.GC_Values.Set (R.GC_Values.Empty, R.Foreground, S.Black_Pixel),
+               R.Font, Card32 (Font)));
+            R.Create_Pixmap (C, Pix, XID (Win), 50, 20, S.Root_Depth);
+            R.Poly_Fill_Rectangle (C, XID (Pix), GC, [(0, 0, 50, 20)]);
+            R.Copy_Area (C, XID (Pix), XID (Win), GC, 0, 0, 10, 10, 50, 20);
+            R.Image_Text_8 (C, XID (Win), GC, 10, 50, "axl");
+            R.Image_Text_16 (C, XID (Win), GC, 10, 70, "axl16");
+            R.Clear_Area (C, Win, (0, 0, 10, 10));
+            R.Create_Glyph_Cursor (C, Cur, Font, 68);
+            R.Change_Window_Attributes
+              (C, Win, R.Window_Attributes.Set (R.Window_Attributes.Empty, R.Cursor, Card32 (Cur)));
+            R.Free_Pixmap (C, Pix);
+            R.Free_GC (C, GC);
+            R.Close_Font (C, Font);
+            Check ("drawing without errors", No_Errors);
+         end;
+
+         declare
+            Col : constant R.Color_Results.Result :=
+              R.Reply (C, R.Alloc_Color (C, S.Default_Colormap, 16#FFFF#, 0, 0));
+         begin
+            Check ("alloc color", Col.Ok and then Col.Value.Red = 16#FFFF#);
+         end;
+
+         declare
+            RR : Axl.Ext.Randr.Randr_State;
+         begin
+            Axl.Ext.Randr.Init (C, RR);
+            Check ("randr present", Axl.Ext.Randr.Has_Monitors (RR));
+            if Axl.Ext.Randr.Has_Monitors (RR) then
+               declare
+                  Mons : constant Axl.Ext.Randr.Monitor_Vectors.Vector :=
+                    Axl.Ext.Randr.Get_Monitors (C, RR, S.Root);
+               begin
+                  Check ("randr monitors", not Mons.Is_Empty
+                    and then Mons.First_Element.Area.Width = S.Width_Px);
+               end;
+               Axl.Ext.Randr.Select_Input
+                 (C, RR, S.Root, Axl.Ext.Randr.Screen_Change_Notify_Mask);
+               Check ("randr select input", No_Errors);
+            end if;
          end;
 
          R.Destroy_Window (C, Win);
