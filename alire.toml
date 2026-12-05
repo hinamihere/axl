@@ -1,0 +1,10 @@
+name = "axl"
+description = "Pure-Ada X11 client library"
+version = "0.1.0-dev"
+licenses = "GPL-3.0-or-later"
+tags = ["x11", "protocol"]
+
+project-files = ["axl.gpr"]
+
+[[depends-on]]
+gnat = "/=2020"
