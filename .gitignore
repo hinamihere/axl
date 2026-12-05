@@ -1,0 +1,14 @@
+obj/
+bin/
+lib/
+alire/
+config/
+gnatprove/
+*.ali
+*.o
+*.a
+*.stderr
+*.stdout
+*.cswi
+*.lexch
+*.bexch

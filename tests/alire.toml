@@ -1,0 +1,23 @@
+name = "axl_tests"
+description = "Tests, proofs and demo for axl"
+version = "0.1.0-dev"
+licenses = "LGPL-3.0-or-later"
+authors = ["hinamihere"]
+maintainers = ["hinamihere <hinamihere@proton.me>"]
+maintainers-logins = ["hinamihere"]
+
+project-files = ["axl_tests.gpr"]
+executables = ["test_main", "axl_demo"]
+
+[[depends-on]]
+gnat_native = "^16.1"
+gnatprove = "^16.2"
+axl = "*"
+
+[[pins]]
+axl = { path = ".." }
+
+[build-switches]
+"*".ada_version = "ada2022"
+development.contracts = "yes"
+development.compile_checks = "errors"
