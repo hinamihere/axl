@@ -21,6 +21,8 @@ package Axl.Types is
    type Card32 is new Interfaces.Unsigned_32;
    type Int32 is range -2_147_483_648 .. 2_147_483_647;
 
+   type Card32_Array is array (Positive range <>) of Card32;
+
    No_Window   : constant Window_Id   := 0;
    No_Pixmap   : constant Pixmap_Id   := 0;
    No_GContext : constant GContext_Id := 0;

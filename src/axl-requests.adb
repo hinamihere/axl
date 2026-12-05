@@ -246,6 +246,22 @@ package body Axl.Requests is
       Finish (C, B);
    end Change_Property;
 
+   procedure Change_Property_32
+     (C        : in out Connection;
+      W        : Window_Id;
+      Property : Atom;
+      Typ      : Atom;
+      Values   : Card32_Array;
+      Mode     : Prop_Mode := Replace)
+   is
+      B : Wire.Buffer;
+   begin
+      for V of Values loop
+         Wire.Put_U32 (B, Wire.U32 (V));
+      end loop;
+      Change_Property (C, W, Property, Typ, 32, Wire.Contents (B), Mode);
+   end Change_Property_32;
+
    procedure Change_Property_String
      (C : in out Connection; W : Window_Id; Property, Typ : Atom; Value : String) is
    begin

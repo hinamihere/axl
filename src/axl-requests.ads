@@ -129,6 +129,14 @@ package Axl.Requests is
       Mode     : Prop_Mode := Replace)
    with Pre => Format /= 0 and then Data'Length mod (Natural (Format) / 8) = 0;
 
+   procedure Change_Property_32
+     (C        : in out Connection;
+      W        : Window_Id;
+      Property : Atom;
+      Typ      : Atom;
+      Values   : Card32_Array;
+      Mode     : Prop_Mode := Replace);
+
    procedure Change_Property_String
      (C : in out Connection; W : Window_Id; Property, Typ : Atom; Value : String);
 
