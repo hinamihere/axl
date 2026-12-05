@@ -4,6 +4,8 @@ with Ada.Text_IO;
 with Axl.Auth;
 with Axl.Connection;
 with Axl.Events;
+with Axl.Keyboard;
+with Axl.Keysyms;
 with Axl.Requests;
 with Axl.Types;
 with Axl.Wire;
@@ -23,6 +25,7 @@ procedure Test_Main is
    use type Axl.Types.Rect16;
    use type Axl.Types.Card32;
    use type Axl.Types.Event_Mask;
+   use type Axl.Types.Keysym;
    use type Axl.Requests.Property_Format;
 
    package W renames Axl.Wire;
@@ -130,6 +133,17 @@ procedure Test_Main is
         not Find_Cookie (File (1 .. File'Last - 3), "myhost", 0).Has_Cookie);
       Check ("xauth empty", not Find_Cookie ([], "myhost", 0).Has_Cookie);
    end Test_Xauthority;
+
+   procedure Test_Keysyms is
+      use Axl.Keysyms;
+   begin
+      Check ("keysym return", Value ("Return") = 16#FF0D#);
+      Check ("keysym case sensitive", Value ("a") = 16#61# and then Value ("A") = 16#41#);
+      Check ("keysym unknown", Value ("NoSuchKey") = No_Symbol);
+      Check ("keysym name", Name (16#FF1B#) = "Escape");
+      Check ("keysym first and last",
+        Value ("0") = 16#30# and then Value ("zstroke") /= No_Symbol);
+   end Test_Keysyms;
 
    procedure Test_Live (Display : String) is
       use Axl.Types;
@@ -260,6 +274,20 @@ procedure Test_Main is
             Check ("unsolicited error queued", Found);
          end;
 
+         declare
+            K     : Axl.Keyboard.Keyboard_Map;
+         begin
+            Axl.Keyboard.Load (C, K);
+            declare
+               Codes : constant Axl.Keyboard.Keycode_Vectors.Vector :=
+                 Axl.Keyboard.Keycodes_Of (K, Axl.Keysyms.XK_Return);
+            begin
+               Check ("keycode for return", not Codes.Is_Empty
+                 and then Axl.Keyboard.Keysym_Of (K, Codes.First_Element) = Axl.Keysyms.XK_Return);
+            end;
+            Check ("num lock modifier", Axl.Keyboard.Num_Lock_Mask (K) /= 0);
+         end;
+
          R.Destroy_Window (C, Win);
          Check ("destroy notify", Wait_For (Destroy_Notify, Win));
       end;
@@ -270,6 +298,7 @@ begin
    Test_Wire;
    Test_Display;
    Test_Xauthority;
+   Test_Keysyms;
 
    if Ada.Environment_Variables.Exists ("AXL_TEST_DISPLAY") then
       Test_Live (Ada.Environment_Variables.Value ("AXL_TEST_DISPLAY"));
