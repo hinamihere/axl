@@ -1,4 +1,5 @@
 with Ada.Command_Line;
+with Ada.Numerics.Discrete_Random;
 with Ada.Environment_Variables;
 with Ada.Text_IO;
 with Axl.Atoms;
@@ -423,11 +424,53 @@ procedure Test_Main is
             end if;
          end;
 
+         declare
+            Before : Natural;
+         begin
+            C.Flush;
+            Before := C.Write_Count;
+            for I in 1 .. 100 loop
+               R.Map_Window (C, Win);
+            end loop;
+            C.Flush;
+            Check ("batched writes", C.Write_Count = Before + 1);
+         end;
+
          R.Destroy_Window (C, Win);
          Check ("destroy notify", Wait_For (Destroy_Notify, Win));
       end;
       C.Close;
    end Test_Live;
+
+   procedure Fuzz_Decoder is
+      package Random_Bytes is new Ada.Numerics.Discrete_Random (Axl.Wire.U8);
+      Gen     : Random_Bytes.Generator;
+      C       : Axl.Connection.Connection;
+      M       : Axl.Connection.Message;
+      Crashes : Natural := 0;
+   begin
+      Random_Bytes.Reset (Gen, 42);
+      for I in 1 .. 200_000 loop
+         for B of M loop
+            B := Random_Bytes.Random (Gen);
+         end loop;
+         M (1) := Axl.Wire.U8 (I mod 256);
+         begin
+            declare
+               E : constant Axl.Events.Event := Axl.Events.Decode (C, M);
+               pragma Unreferenced (E);
+            begin
+               null;
+            end;
+         exception
+            when Axl.Protocol_Error =>
+               null;
+            when others =>
+               Crashes := Crashes + 1;
+         end;
+      end loop;
+      Check ("fuzz event decoder", Crashes = 0);
+   end Fuzz_Decoder;
 
    procedure Test_Sink (Display : String) is
       use Axl.Types;
@@ -462,6 +505,7 @@ begin
    Test_Display;
    Test_Xauthority;
    Test_Keysyms;
+   Fuzz_Decoder;
 
    if Ada.Environment_Variables.Exists ("AXL_TEST_DISPLAY") then
       Test_Live (Ada.Environment_Variables.Value ("AXL_TEST_DISPLAY"), Threaded => False);

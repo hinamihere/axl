@@ -13,7 +13,7 @@ package body Axl.Connection is
    use type Wire.Byte_Array;
    use type Interfaces.Unsigned_32;
 
-   procedure Write_All (C : Connection; Data : Wire.Byte_Array) is
+   procedure Write_All (C : in out Connection; Data : Wire.Byte_Array) is
       Raw  : Ada.Streams.Stream_Element_Array (1 .. Data'Length);
       From : Ada.Streams.Stream_Element_Offset := Raw'First;
       Last : Ada.Streams.Stream_Element_Offset;
@@ -28,6 +28,7 @@ package body Axl.Connection is
          end if;
          From := Last + 1;
       end loop;
+      C.Writes := C.Writes + 1;
    exception
       when E : GNAT.Sockets.Socket_Error =>
          raise Connection_Error with "write failed: " & GNAT.Sockets.Resolve_Exception (E)'Image;
@@ -431,6 +432,8 @@ package body Axl.Connection is
    end Sync;
 
    function Socket_Fd (C : Connection) return Integer is (GNAT.Sockets.To_C (C.Socket));
+
+   function Write_Count (C : Connection) return Natural is (C.Writes);
 
    protected body Inbound_State is
 

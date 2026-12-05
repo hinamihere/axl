@@ -110,6 +110,8 @@ package Axl.Connection is
 
    function Socket_Fd (C : Connection) return Integer;
 
+   function Write_Count (C : Connection) return Natural;
+
 private
 
    use type Wire.U8;
@@ -175,6 +177,7 @@ private
       Inbound  : Inbound_State;
       Sink     : Event_Sink := null;
       Reader   : Reader_Access := null;
+      Writes   : Natural := 0;
    end record;
 
 end Axl.Connection;
