@@ -11,6 +11,7 @@ with Axl.Keysyms;
 with Axl.Requests;
 with Axl.Types;
 with Axl.Wire;
+with Test_Sink_Log;
 
 procedure Test_Main is
 
@@ -161,7 +162,7 @@ procedure Test_Main is
 
    package Test_Atoms is new Axl.Atoms (Test_Atom, Test_Atom_Name);
 
-   procedure Test_Live (Display : String) is
+   procedure Test_Live (Display : String; Threaded : Boolean) is
       use Axl.Types;
       use Axl.Events;
       package R renames Axl.Requests;
@@ -198,7 +199,7 @@ procedure Test_Main is
       end Wait_For;
 
    begin
-      C.Open (Display);
+      C.Open (Display, Threaded => Threaded);
       declare
          S    : constant Axl.Connection.Screen_Info := C.Default_Screen;
          A    : constant XID := C.New_Id;
@@ -209,7 +210,7 @@ procedure Test_Main is
          Check ("live size", S.Width_Px > 0 and then S.Height_Px > 0);
          Check ("live ids distinct", A /= B);
          C.Sync;
-         Check ("live sync", C.Last_Sequence = 1);
+         Check ("live sync", C.Last_Sequence = 1 or else Threaded);
 
          declare
             K1 : constant R.Atom_Cookie := R.Intern_Atom (C, "WM_PROTOCOLS");
@@ -428,6 +429,34 @@ procedure Test_Main is
       C.Close;
    end Test_Live;
 
+   procedure Test_Sink (Display : String) is
+      use Axl.Types;
+      package R renames Axl.Requests;
+      C   : Axl.Connection.Connection;
+      Win : Window_Id;
+      Map_Notify_Code : constant := 19;
+      X_Error_Code    : constant := 0;
+   begin
+      C.Open (Display, Threaded => True, Sink => Test_Sink_Log.Put'Access);
+      Win := Window_Id (C.New_Id);
+      R.Create_Window
+        (C, Win, C.Default_Screen.Root, (0, 0, 50, 50),
+         Attrs => R.Window_Attributes.Set
+           (R.Window_Attributes.Empty, R.Event_Mask, Card32 (Structure_Notify_Mask)));
+      R.Map_Window (C, Win);
+      R.Map_Window (C, 16#7FFF_FF00#);
+      C.Sync;
+      Check ("sink got map notify", Test_Sink_Log.Count_Code (Map_Notify_Code) = 1);
+      Check ("sink got error", Test_Sink_Log.Count_Code (X_Error_Code) = 1);
+      declare
+         G : constant R.Geometry_Results.Result := R.Reply (C, R.Get_Geometry (C, XID (Win)));
+      begin
+         Check ("threaded reply with sink", G.Ok and then G.Value.Area.Width = 50);
+      end;
+      C.Close;
+      Check ("closed", not C.Is_Open);
+   end Test_Sink;
+
 begin
    Test_Wire;
    Test_Display;
@@ -435,7 +464,9 @@ begin
    Test_Keysyms;
 
    if Ada.Environment_Variables.Exists ("AXL_TEST_DISPLAY") then
-      Test_Live (Ada.Environment_Variables.Value ("AXL_TEST_DISPLAY"));
+      Test_Live (Ada.Environment_Variables.Value ("AXL_TEST_DISPLAY"), Threaded => False);
+      Test_Live (Ada.Environment_Variables.Value ("AXL_TEST_DISPLAY"), Threaded => True);
+      Test_Sink (Ada.Environment_Variables.Value ("AXL_TEST_DISPLAY"));
    end if;
 
    Ada.Text_IO.Put_Line

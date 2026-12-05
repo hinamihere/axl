@@ -1,4 +1,6 @@
 with Ada.Assertions;
+with Ada.Exceptions;
+with Ada.Unchecked_Deallocation;
 with Ada.Environment_Variables;
 with Ada.Streams;
 with Axl.Auth;
@@ -134,7 +136,12 @@ package body Axl.Connection is
          raise Protocol_Error with "malformed setup reply";
    end Parse_Setup;
 
-   procedure Open (C : in out Connection; Display_Name : String := "") is
+   procedure Open
+     (C            : in out Connection;
+      Display_Name : String := "";
+      Threaded     : Boolean := False;
+      Sink         : Event_Sink := null)
+   is
       package Env renames Ada.Environment_Variables;
       Name : constant String :=
         (if Display_Name /= "" then Display_Name
@@ -187,8 +194,14 @@ package body Axl.Connection is
 
       C.Open := True;
       C.Next_Id := 1;
-      C.Sent := 0;
+      C.Sink := Sink;
+      C.Inbound.Reset;
+      if Threaded then
+         C.Reader := new Reader_Task (C'Unchecked_Access);
+      end if;
    end Open;
+
+   procedure Free is new Ada.Unchecked_Deallocation (Reader_Task, Reader_Access);
 
    procedure Close (C : in out Connection) is
    begin
@@ -199,12 +212,22 @@ package body Axl.Connection is
             when Connection_Error =>
                null;
          end;
+         if C.Reader /= null then
+            begin
+               GNAT.Sockets.Shutdown_Socket (C.Socket);
+            exception
+               when GNAT.Sockets.Socket_Error =>
+                  null;
+            end;
+            while not C.Reader'Terminated loop
+               delay 0.001;
+            end loop;
+            Free (C.Reader);
+         end if;
          GNAT.Sockets.Close_Socket (C.Socket);
          C.Open := False;
       end if;
-      C.Events.Clear;
-      C.Replies.Clear;
-      C.Pending.Clear;
+      C.Inbound.Reset;
    end Close;
 
    function Is_Open (C : Connection) return Boolean is (C.Open);
@@ -233,30 +256,36 @@ package body Axl.Connection is
       end return;
    end New_Id;
 
+   procedure Check_Alive (C : Connection) is
+   begin
+      if C.Inbound.Failed then
+         raise Connection_Error with C.Inbound.Failure;
+      end if;
+   end Check_Alive;
+
    function Send
      (C : in out Connection; Request : Wire.Byte_Array; Has_Reply : Boolean)
       return Sequence_Number
    is
+      Seq : constant Sequence_Number := C.Inbound.Last_Sent + 1;
    begin
+      Check_Alive (C);
       if Request'Length / 4 > C.Info.Max_Request_Length then
          raise Protocol_Error with "request too long";
       end if;
       if Request'Length > Wire.Room (C.Out_Buf) then
          Flush (C);
       end if;
+
+      C.Inbound.Note_Sent (Seq, Has_Reply);
+      C.Recent (Natural (Seq mod Ring_Size)) := (Seq => Seq, Opcode => Request (Request'First));
+
       if Request'Length > Wire.Room (C.Out_Buf) then
          Write_All (C, Request);
       else
          Wire.Put_Bytes (C.Out_Buf, Request);
       end if;
-
-      C.Sent := C.Sent + 1;
-      C.Recent (Natural (C.Sent mod Ring_Size)) :=
-        (Seq => C.Sent, Opcode => Request (Request'First));
-      if Has_Reply then
-         C.Pending.Insert (C.Sent);
-      end if;
-      return C.Sent;
+      return Seq;
    end Send;
 
    procedure Send (C : in out Connection; Request : Wire.Byte_Array) is
@@ -275,10 +304,7 @@ package body Axl.Connection is
    end Flush;
 
    function Widen (C : Connection; Short : Wire.U16) return Sequence_Number is
-      Low : constant Wire.U16 := Wire.U16 (C.Sent mod 65_536);
-   begin
-      return C.Sent - Sequence_Number (Wire.U16'(Low - Short));
-   end Widen;
+     (C.Inbound.Widen (Short));
 
    function To_Error (M : Message; Sequence : Sequence_Number) return Error_Info is
      ((Code      => M (2),
@@ -297,21 +323,21 @@ package body Axl.Connection is
          declare
             Extra : constant Wire.Byte_Array :=
               Read_Exact (C, 4 * Natural (Wire.Get_U32 (M, 5)));
-            Seq   : constant Sequence_Number := Widen (C, Wire.Get_U16 (M, 3));
          begin
-            if C.Pending.Contains (Seq) then
-               C.Replies.Include
-                 (Seq, (Ok => True, Length => 32 + Extra'Length, Data => M & Extra));
-            end if;
+            C.Inbound.Deliver_Reply
+              (C.Inbound.Widen (Wire.Get_U16 (M, 3)),
+               (Ok => True, Length => 32 + Extra'Length, Data => M & Extra));
          end;
-      elsif Kind = 0 then
+         return;
+      end if;
+
+      if Kind = 0 then
          declare
-            Seq : constant Sequence_Number := Widen (C, Wire.Get_U16 (M, 3));
+            Unsolicited : Boolean;
          begin
-            if C.Pending.Contains (Seq) then
-               C.Replies.Include (Seq, (Ok => False, Length => 0, Error => To_Error (M, Seq)));
-            else
-               C.Events.Append (M);
+            C.Inbound.Deliver_Error (M, Unsolicited);
+            if not Unsolicited then
+               return;
             end if;
          end;
       elsif Kind = Generic_Event then
@@ -319,36 +345,53 @@ package body Axl.Connection is
             Extra : constant Wire.Byte_Array := Read_Exact (C, 4 * Natural (Wire.Get_U32 (M, 5)));
             pragma Unreferenced (Extra);
          begin
-            C.Events.Append (M);
+            null;
          end;
+      end if;
+
+      if C.Sink /= null then
+         C.Sink (M);
       else
-         C.Events.Append (M);
+         C.Inbound.Deliver_Event (M);
       end if;
    end Read_One;
 
+   procedure Wait_For_Input (C : in out Connection) is
+   begin
+      if C.Reader /= null then
+         C.Inbound.Await_Activity;
+      else
+         Read_One (C);
+      end if;
+      Check_Alive (C);
+   end Wait_For_Input;
+
    function Wait_Reply (C : in out Connection; Seq : Sequence_Number) return Reply_Result is
    begin
-      if not C.Pending.Contains (Seq) then
+      if not C.Inbound.Is_Pending (Seq) then
          raise Program_Error with "no reply expected for sequence" & Seq'Image;
       end if;
       Flush (C);
-      while not C.Replies.Contains (Seq) loop
-         Read_One (C);
+      while not C.Inbound.Has_Reply (Seq) loop
+         Wait_For_Input (C);
       end loop;
-      return R : constant Reply_Result := C.Replies.Element (Seq) do
-         C.Replies.Delete (Seq);
-         C.Pending.Delete (Seq);
+      return R : constant Reply_Result := C.Inbound.Get_Reply (Seq) do
+         C.Inbound.Drop_Reply (Seq);
       end return;
    end Wait_Reply;
 
    procedure Wait_Event (C : in out Connection; M : out Message) is
+      Found : Boolean;
    begin
+      if C.Sink /= null then
+         raise Program_Error with "events go to the sink";
+      end if;
       Flush (C);
-      while C.Events.Is_Empty loop
-         Read_One (C);
+      loop
+         C.Inbound.Take_Event (M, Found);
+         exit when Found;
+         Wait_For_Input (C);
       end loop;
-      M := C.Events.First_Element;
-      C.Events.Delete_First;
    end Wait_Event;
 
    function Available (C : Connection) return Natural is
@@ -359,21 +402,19 @@ package body Axl.Connection is
    end Available;
 
    function Poll_Event (C : in out Connection; M : out Message) return Boolean is
+      Found : Boolean;
    begin
       Flush (C);
-      while C.Events.Is_Empty and then Available (C) >= 32 loop
+      loop
+         C.Inbound.Take_Event (M, Found);
+         exit when Found or else C.Reader /= null or else Available (C) < 32;
          Read_One (C);
       end loop;
-      if C.Events.Is_Empty then
-         M := [others => 0];
-         return False;
-      end if;
-      M := C.Events.First_Element;
-      C.Events.Delete_First;
-      return True;
+      Check_Alive (C);
+      return Found;
    end Poll_Event;
 
-   function Last_Sequence (C : Connection) return Sequence_Number is (C.Sent);
+   function Last_Sequence (C : Connection) return Sequence_Number is (C.Inbound.Last_Sent);
 
    function Request_Opcode (C : Connection; Seq : Sequence_Number) return Wire.U8 is
       E : constant Ring_Entry := C.Recent (Natural (Seq mod Ring_Size));
@@ -390,5 +431,108 @@ package body Axl.Connection is
    end Sync;
 
    function Socket_Fd (C : Connection) return Integer is (GNAT.Sockets.To_C (C.Socket));
+
+   protected body Inbound_State is
+
+      procedure Reset is
+      begin
+         Sent := 0;
+         Pending.Clear;
+         Replies.Clear;
+         Events.Clear;
+         Activity := False;
+         Is_Failed := False;
+         Reason_Len := 0;
+      end Reset;
+
+      procedure Note_Sent (Seq : Sequence_Number; Has_Reply : Boolean) is
+      begin
+         Sent := Seq;
+         if Has_Reply then
+            Pending.Insert (Seq);
+         end if;
+      end Note_Sent;
+
+      function Last_Sent return Sequence_Number is (Sent);
+
+      function Widen (Short : Wire.U16) return Sequence_Number is
+        (Sent - Sequence_Number (Wire.U16'(Wire.U16 (Sent mod 65_536) - Short)));
+
+      function Is_Pending (Seq : Sequence_Number) return Boolean is (Pending.Contains (Seq));
+
+      procedure Deliver_Reply (Seq : Sequence_Number; R : Reply_Result) is
+      begin
+         if Pending.Contains (Seq) then
+            Replies.Include (Seq, R);
+            Activity := True;
+         end if;
+      end Deliver_Reply;
+
+      procedure Deliver_Error (M : Message; Unsolicited : out Boolean) is
+         Seq : constant Sequence_Number := Widen (Wire.Get_U16 (M, 3));
+      begin
+         Unsolicited := not Pending.Contains (Seq);
+         if not Unsolicited then
+            Replies.Include (Seq, (Ok => False, Length => 0, Error => To_Error (M, Seq)));
+            Activity := True;
+         end if;
+      end Deliver_Error;
+
+      procedure Deliver_Event (M : Message) is
+      begin
+         Events.Append (M);
+         Activity := True;
+      end Deliver_Event;
+
+      procedure Fail (Reason : String) is
+         Len : constant Natural := Natural'Min (Reason'Length, Inbound_State.Reason'Length);
+      begin
+         Is_Failed := True;
+         Inbound_State.Reason (1 .. Len) := Reason (Reason'First .. Reason'First + Len - 1);
+         Reason_Len := Len;
+         Activity := True;
+      end Fail;
+
+      function Failed return Boolean is (Is_Failed);
+
+      function Failure return String is (Reason (1 .. Reason_Len));
+
+      function Has_Reply (Seq : Sequence_Number) return Boolean is (Replies.Contains (Seq));
+
+      function Get_Reply (Seq : Sequence_Number) return Reply_Result is (Replies.Element (Seq));
+
+      procedure Drop_Reply (Seq : Sequence_Number) is
+      begin
+         Replies.Delete (Seq);
+         Pending.Delete (Seq);
+      end Drop_Reply;
+
+      procedure Take_Event (M : out Message; Found : out Boolean) is
+      begin
+         Found := not Events.Is_Empty;
+         if Found then
+            M := Events.First_Element;
+            Events.Delete_First;
+         else
+            M := [others => 0];
+         end if;
+      end Take_Event;
+
+      entry Await_Activity when Activity is
+      begin
+         Activity := False;
+      end Await_Activity;
+
+   end Inbound_State;
+
+   task body Reader_Task is
+   begin
+      loop
+         Read_One (Owner.all);
+      end loop;
+   exception
+      when E : others =>
+         Owner.Inbound.Fail (Ada.Exceptions.Exception_Message (E));
+   end Reader_Task;
 
 end Axl.Connection;

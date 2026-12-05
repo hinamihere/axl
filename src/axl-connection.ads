@@ -59,9 +59,18 @@ package Axl.Connection is
       end case;
    end record;
 
+   type Event_Sink is access procedure (M : Message);
+
    type Connection is tagged limited private;
 
-   procedure Open (C : in out Connection; Display_Name : String := "");
+   --  Threaded mode starts a reader task. Events and unsolicited errors then go to Sink when
+   --  given, otherwise to the internal queue. In both modes only one task may send and wait.
+   procedure Open
+     (C            : in out Connection;
+      Display_Name : String := "";
+      Threaded     : Boolean := False;
+      Sink         : Event_Sink := null)
+   with Pre => Sink = null or else Threaded;
 
    procedure Close (C : in out Connection);
 
@@ -105,6 +114,8 @@ private
 
    use type Wire.U8;
 
+   type Connection_Access is access all Connection;
+
    package Message_Queues is new Ada.Containers.Doubly_Linked_Lists (Message, Wire."=");
 
    package Reply_Maps is new Ada.Containers.Indefinite_Ordered_Maps
@@ -121,6 +132,38 @@ private
 
    type Request_Ring is array (0 .. Ring_Size - 1) of Ring_Entry;
 
+   protected type Inbound_State is
+      procedure Reset;
+      procedure Note_Sent (Seq : Sequence_Number; Has_Reply : Boolean);
+      function Last_Sent return Sequence_Number;
+      function Widen (Short : Wire.U16) return Sequence_Number;
+      function Is_Pending (Seq : Sequence_Number) return Boolean;
+      procedure Deliver_Reply (Seq : Sequence_Number; R : Reply_Result);
+      procedure Deliver_Error (M : Message; Unsolicited : out Boolean);
+      procedure Deliver_Event (M : Message);
+      procedure Fail (Reason : String);
+      function Failed return Boolean;
+      function Failure return String;
+      function Has_Reply (Seq : Sequence_Number) return Boolean;
+      function Get_Reply (Seq : Sequence_Number) return Reply_Result;
+      procedure Drop_Reply (Seq : Sequence_Number);
+      procedure Take_Event (M : out Message; Found : out Boolean);
+      entry Await_Activity;
+   private
+      Sent      : Sequence_Number := 0;
+      Pending   : Sequence_Sets.Set;
+      Replies   : Reply_Maps.Map;
+      Events    : Message_Queues.List;
+      Activity  : Boolean := False;
+      Is_Failed : Boolean := False;
+      Reason    : String (1 .. 200) := [others => ' '];
+      Reason_Len : Natural := 0;
+   end Inbound_State;
+
+   task type Reader_Task (Owner : not null Connection_Access);
+
+   type Reader_Access is access Reader_Task;
+
    type Connection is tagged limited record
       Socket   : GNAT.Sockets.Socket_Type := GNAT.Sockets.No_Socket;
       Open     : Boolean := False;
@@ -128,11 +171,10 @@ private
       Screen   : Positive := 1;
       Out_Buf  : Wire.Buffer;
       Next_Id  : Card32 := 0;
-      Sent     : Sequence_Number := 0;
-      Events   : Message_Queues.List;
-      Replies  : Reply_Maps.Map;
-      Pending  : Sequence_Sets.Set;
       Recent   : Request_Ring;
+      Inbound  : Inbound_State;
+      Sink     : Event_Sink := null;
+      Reader   : Reader_Access := null;
    end record;
 
 end Axl.Connection;
