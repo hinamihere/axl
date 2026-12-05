@@ -211,6 +211,219 @@ package Axl.Requests is
      (C : in out Connection; Drawable : XID; GC : GContext_Id; X, Y : Int16; Text : String)
    with Pre => Text'Length <= 255;
 
+   type Map_State is (Unmapped, Unviewable, Viewable);
+
+   type Window_Attributes_Info is record
+      Visual            : Visual_Id := 0;
+      Class             : Window_Class := Input_Output;
+      Map               : Map_State := Unmapped;
+      Override_Redirect : Boolean := False;
+      Colormap          : Colormap_Id := 0;
+      All_Event_Masks   : Types.Event_Mask := 0;
+      Your_Event_Mask   : Types.Event_Mask := 0;
+   end record;
+
+   package Window_Attributes_Results is new Results (Window_Attributes_Info);
+
+   type Window_Attributes_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Get_Window_Attributes
+     (C : in out Connection; W : Window_Id) return Window_Attributes_Cookie;
+
+   function Reply
+     (C : in out Connection; K : Window_Attributes_Cookie) return Window_Attributes_Results.Result;
+
+   type Atom_Name_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Get_Atom_Name (C : in out Connection; A : Atom) return Atom_Name_Cookie;
+
+   function Reply (C : in out Connection; K : Atom_Name_Cookie) return String;
+
+   procedure Set_Selection_Owner
+     (C : in out Connection; Owner : Window_Id; Selection : Atom;
+      Time : Timestamp := Current_Time);
+
+   package Window_Results is new Results (Window_Id);
+
+   type Window_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Get_Selection_Owner (C : in out Connection; Selection : Atom) return Window_Cookie;
+
+   function Reply (C : in out Connection; K : Window_Cookie) return Window_Results.Result;
+
+   type Grab_Mode is (Sync, Async);
+
+   type Grab_Status is (Success, Already_Grabbed, Invalid_Time, Not_Viewable, Frozen);
+
+   package Grab_Results is new Results (Grab_Status);
+
+   type Grab_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Grab_Pointer
+     (C            : in out Connection;
+      Window       : Window_Id;
+      Mask         : Types.Event_Mask;
+      Cursor       : Cursor_Id := No_Cursor;
+      Confine_To   : Window_Id := No_Window;
+      Owner_Events : Boolean := False;
+      Pointer_Mode : Grab_Mode := Async;
+      Time         : Timestamp := Current_Time) return Grab_Cookie;
+
+   function Reply (C : in out Connection; K : Grab_Cookie) return Grab_Results.Result;
+
+   procedure Ungrab_Pointer (C : in out Connection; Time : Timestamp := Current_Time);
+
+   subtype Button is Wire.U8;
+
+   Any_Button : constant Button := 0;
+
+   procedure Grab_Button
+     (C            : in out Connection;
+      Window       : Window_Id;
+      Which        : Button;
+      Modifiers    : Wire.U16;
+      Mask         : Types.Event_Mask;
+      Pointer_Mode : Grab_Mode := Async;
+      Owner_Events : Boolean := False;
+      Cursor       : Cursor_Id := No_Cursor;
+      Confine_To   : Window_Id := No_Window);
+
+   procedure Ungrab_Button
+     (C : in out Connection; Window : Window_Id; Which : Button; Modifiers : Wire.U16);
+
+   type Allow_Mode is
+     (Async_Pointer, Sync_Pointer, Replay_Pointer, Async_Keyboard, Sync_Keyboard,
+      Replay_Keyboard, Async_Both, Sync_Both);
+
+   procedure Allow_Events
+     (C : in out Connection; Mode : Allow_Mode; Time : Timestamp := Current_Time);
+
+   type Pointer_Info is record
+      Same_Screen    : Boolean := False;
+      Root           : Window_Id := No_Window;
+      Child          : Window_Id := No_Window;
+      Root_X, Root_Y : Int16 := 0;
+      Win_X, Win_Y   : Int16 := 0;
+      Mask           : Wire.U16 := 0;
+   end record;
+
+   package Pointer_Results is new Results (Pointer_Info);
+
+   type Pointer_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Query_Pointer (C : in out Connection; W : Window_Id) return Pointer_Cookie;
+
+   function Reply (C : in out Connection; K : Pointer_Cookie) return Pointer_Results.Result;
+
+   procedure Warp_Pointer
+     (C : in out Connection; Destination : Window_Id; X, Y : Int16;
+      Source : Window_Id := No_Window; Source_Area : Rect16 := (0, 0, 0, 0));
+
+   type Font_Info is record
+      Ascent          : Int16 := 0;
+      Descent         : Int16 := 0;
+      Min_Char_Width  : Int16 := 0;
+      Max_Char_Width  : Int16 := 0;
+   end record;
+
+   package Font_Results is new Results (Font_Info);
+
+   type Font_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Query_Font (C : in out Connection; Font : Font_Id) return Font_Cookie;
+
+   function Reply (C : in out Connection; K : Font_Cookie) return Font_Results.Result;
+
+   type Text_Extents is record
+      Font_Ascent     : Int16 := 0;
+      Font_Descent    : Int16 := 0;
+      Overall_Ascent  : Int16 := 0;
+      Overall_Descent : Int16 := 0;
+      Overall_Width   : Int32 := 0;
+      Overall_Left    : Int32 := 0;
+      Overall_Right   : Int32 := 0;
+   end record;
+
+   package Extents_Results is new Results (Text_Extents);
+
+   type Extents_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Query_Text_Extents
+     (C : in out Connection; Font : Font_Id; Text : String) return Extents_Cookie;
+
+   function Reply (C : in out Connection; K : Extents_Cookie) return Extents_Results.Result;
+
+   procedure Create_Pixmap
+     (C : in out Connection; Id : Pixmap_Id; Drawable : XID; Width, Height : Card16;
+      Depth : Wire.U8);
+
+   procedure Free_Pixmap (C : in out Connection; Id : Pixmap_Id);
+
+   procedure Copy_Area
+     (C : in out Connection; Source, Destination : XID; GC : GContext_Id;
+      Source_X, Source_Y, Dest_X, Dest_Y : Int16; Width, Height : Card16);
+
+   procedure Image_Text_16
+     (C : in out Connection; Drawable : XID; GC : GContext_Id; X, Y : Int16;
+      Text : Wide_String)
+   with Pre => Text'Length <= 255;
+
+   type Color_Info is record
+      Red, Green, Blue : Wire.U16 := 0;
+      Pixel            : Card32 := 0;
+   end record;
+
+   package Color_Results is new Results (Color_Info);
+
+   type Color_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Alloc_Color
+     (C : in out Connection; Colormap : Colormap_Id; Red, Green, Blue : Wire.U16)
+      return Color_Cookie;
+
+   function Reply (C : in out Connection; K : Color_Cookie) return Color_Results.Result;
+
+   procedure Create_Glyph_Cursor
+     (C                : in out Connection;
+      Id               : Cursor_Id;
+      Font             : Font_Id;
+      Glyph            : Wire.U16;
+      Fore_R, Fore_G, Fore_B : Wire.U16 := 0;
+      Back_R, Back_G, Back_B : Wire.U16 := 16#FFFF#);
+
+   type Extension_Info is record
+      Present     : Boolean := False;
+      Major       : Wire.U8 := 0;
+      First_Event : Wire.U8 := 0;
+      First_Error : Wire.U8 := 0;
+   end record;
+
+   package Extension_Results is new Results (Extension_Info);
+
+   type Extension_Cookie is record
+      Seq : Axl.Connection.Sequence_Number := 0;
+   end record;
+
+   function Query_Extension (C : in out Connection; Name : String) return Extension_Cookie;
+
+   function Reply (C : in out Connection; K : Extension_Cookie) return Extension_Results.Result;
+
    procedure Kill_Client (C : in out Connection; Resource : XID);
 
 end Axl.Requests;
